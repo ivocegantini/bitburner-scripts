@@ -772,6 +772,44 @@ function modelPasswords(details) {
     return null
 }
 
+/**
+ * Central database (on home) of passwords that worked, stored as a JSON array.
+ * Darknet servers cannot write to home directly, so they pull a copy, merge, and scp it back.
+ */
+const PW_DB = 'dnet-passwords-db.txt'
+
+function readPasswordDb(ns) {
+    try {
+        const raw = ns.read(PW_DB)
+        if (!raw) return []
+        const parsed = JSON.parse(raw)
+        return Array.isArray(parsed) ? parsed.map(String) : []
+    } catch (e) {
+        return []
+    }
+}
+
+/** Refresh the local copy of the database from home */
+async function syncPasswordDbFromHome(ns, host) {
+    if (host === 'home') return
+    try {
+        if (ns.fileExists(PW_DB, 'home')) await ns.scp(PW_DB, host, 'home')
+    } catch (e) { /* ignore */ }
+}
+
+/** Record a password that worked in the central database on home */
+async function recordPassword(ns, host, pw) {
+    await syncPasswordDbFromHome(ns, host)
+    const db = readPasswordDb(ns)
+    if (db.includes(pw)) return
+    db.push(pw)
+    ns.write(PW_DB, JSON.stringify(db), 'w')
+    if (host !== 'home') {
+        try { await ns.scp(PW_DB, 'home', host) } catch (e) { ns.print(`[dnet] PWDB -> home ERROR: ${e}`) }
+    }
+    ns.print(`[dnet] PWDB: recorded "${pw}" (${db.length} passwords)`)
+}
+
 const PASSWORD_FILE_PREFIX = 'some common passwords include'
 
 /** True if the text content looks like a comma-separated password list file */
@@ -926,6 +964,10 @@ export async function main(ns) {
 
         // Discover password list files (.txt starting with "Some common passwords include")
         let pwInfo = findPasswordFiles(ns, host)
+
+        // Load the central database of passwords that worked
+        await syncPasswordDbFromHome(ns, host)
+        const pwDb = readPasswordDb(ns)
         if (pwInfo.files.length > 0) {
             ns.print(`[dnet] PWFILES on ${host}: ${pwInfo.files.join(', ')} (${pwInfo.passwords.length} passwords)`)
             await sharePasswordFilesToHome(ns, host, pwInfo.files)
@@ -992,11 +1034,14 @@ export async function main(ns) {
                 const model = modelPasswords(details)
                 const modelList = model ? model.list : []
                 const modelSet = new Set(modelList)
-                const dictPasswords = pwInfo.passwords.filter(pw => !modelSet.has(pw))
-                const dictSet = new Set([...modelList, ...dictPasswords])
+                // Then passwords that already worked (central database on home)
+                const dbPasswords = [...new Set(pwDb)].filter(pw => !modelSet.has(pw))
+                const usedSet = new Set([...modelList, ...dbPasswords])
+                const dictPasswords = pwInfo.passwords.filter(pw => !usedSet.has(pw))
+                const dictSet = new Set([...usedSet, ...dictPasswords])
                 const candidates = solved.filter(pw => !dictSet.has(pw))
 
-                ns.print(`[dnet] ${neighbor} auth: model=${model ? model.name : `none (${details.modelId ?? details.model ?? '?'})`} ${modelList.length} model + ${dictPasswords.length} file passwords + ${candidates.length} candidates, hint="${hint}"`)
+                ns.print(`[dnet] ${neighbor} auth: model=${model ? model.name : `none (${details.modelId ?? details.model ?? '?'})`} ${modelList.length} model + ${dbPasswords.length} db + ${dictPasswords.length} file passwords + ${candidates.length} candidates, hint="${hint}"`)
 
                 let authed = false
                 let aborted = false
@@ -1013,6 +1058,8 @@ export async function main(ns) {
                             const r = await ns.dnet.authenticate(neighbor, list[i])
                             if (r && r.success) {
                                 ns.print(`[dnet] ${neighbor} AUTH SUCCESS (${label}) with "${list[i]}" (attempt ${i + 1}/${list.length})`)
+                                await recordPassword(ns, host, list[i])
+                                if (!pwDb.includes(list[i])) pwDb.push(list[i])
                                 return true
                             }
                         } catch (e) { /* try next */ }
@@ -1023,10 +1070,13 @@ export async function main(ns) {
                 // 0th: dictionary for the server's model
                 if (modelList.length > 0) authed = await tryPasswords(modelList, `model ${model.name}`)
 
-                // 1st: passwords from password list files
+                // 1st: passwords that already worked on other servers (central database)
+                if (!authed && !aborted && dbPasswords.length > 0) authed = await tryPasswords(dbPasswords, 'password db')
+
+                // 2nd: passwords from password list files
                 if (!authed && !aborted && dictPasswords.length > 0) authed = await tryPasswords(dictPasswords, 'password file')
 
-                // 2nd: heartbleed
+                // 3rd: heartbleed
                 let bleedPasswords = []
                 if (!authed && !aborted) try {
                     const logs = await ns.dnet.heartbleed(neighbor)
@@ -1068,7 +1118,7 @@ export async function main(ns) {
                     authed = await tryPasswords(bleedCapped, 'bleed')
                 }
 
-                // 3rd: hint-based candidate list — HARD CAP at 50k
+                // 4th: hint-based candidate list — HARD CAP at 50k
                 if (!authed && !aborted && candidates.length > 0) {
                     authed = await tryPasswords(candidates.slice(0, 50000), 'hint')
                 }
