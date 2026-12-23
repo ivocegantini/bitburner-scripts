@@ -731,6 +731,47 @@ function solvePassword(hint, hintData, hostname = '') {
     return [...new Set([...hostVariants, ...popCulture, '', ...commonPasswords])]
 }
 
+/**
+ * Password dictionaries by server model, from the Bitburner 3.0.1 source
+ * (guide "Darknet password dictionaries" by Wat on Steam).
+ */
+const MODEL_PASSWORDS = {
+    'FreshInstall_1.0': ['admin', 'password', '0000', '12345'],
+    'Laika4': ['fido', 'spot', 'rover', 'max'],
+    'EuroZone Free': [
+        'Austria', 'Belgium', 'Bulgaria', 'Croatia', 'Republic of Cyprus', 'Czech Republic',
+        'Denmark', 'Estonia', 'Finland', 'France', 'Germany', 'Greece', 'Hungary', 'Ireland',
+        'Italy', 'Latvia', 'Lithuania', 'Luxembourg', 'Malta', 'Netherlands', 'Poland',
+        'Portugal', 'Romania', 'Slovakia', 'Slovenia', 'Spain', 'Sweden',
+    ],
+    'TopPass': [
+        '123456', 'password', '12345678', 'qwerty', '123456789', '12345', '1234', '111111',
+        '1234567', 'dragon', '123123', 'baseball', 'abc123', 'football', 'monkey', 'letmein',
+        '696969', 'shadow', 'master', '666666', 'qwertyuiop', '123321', 'mustang', '1234567890',
+        'michael', '654321', 'superman', '1qaz2wsx', '7777777', '121212', '0', 'qazwsx',
+        '123qwe', 'trustno1', 'jordan', 'jennifer', 'zxcvbnm', 'asdfgh', 'hunter', 'buster',
+        'soccer', 'harley', 'batman', 'andrew', 'tigger', 'sunshine', 'iloveyou', '2000',
+        'charlie', 'robert', 'thomas', 'hockey', 'ranger', 'daniel', 'starwars', '112233',
+        'george', 'computer', 'michelle', 'jessica', 'pepper', '1111', 'zxcvbn', '555555',
+        '11111111', '131313', 'freedom', '777777', 'pass', 'maggie', '159753', 'aaaaaa',
+        'ginger', 'princess', 'joshua', 'cheese', 'amanda', 'summer', 'love', 'ashley',
+        '6969', 'nicole', 'chelsea', 'biteme', 'matthew', 'access', 'yankees', '987654321',
+        'dallas', 'austin', 'thunder', 'taylor', 'matrix',
+    ],
+}
+
+/** Returns the model dictionary for a server, matching its model field (or hint) by name */
+function modelPasswords(details) {
+    const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9.]/g, '')
+    const model = norm(details.modelId ?? details.model ?? details.serverModel)
+    const hint = norm(details.passwordHint)
+    for (const [name, list] of Object.entries(MODEL_PASSWORDS)) {
+        const key = norm(name)
+        if ((model && model === key) || (hint && hint.includes(key))) return { name, list }
+    }
+    return null
+}
+
 const PASSWORD_FILE_PREFIX = 'some common passwords include'
 
 /** True if the text content looks like a comma-separated password list file */
@@ -947,11 +988,15 @@ export async function main(ns) {
                 const solved = solvePassword(hint, data, neighbor)
                 // Passwords from discovered password files are tried FIRST, so they are
                 // removed from the hint-based list to avoid testing them twice
-                const dictPasswords = pwInfo.passwords
-                const dictSet = new Set(dictPasswords)
+                // Model dictionary comes before everything else
+                const model = modelPasswords(details)
+                const modelList = model ? model.list : []
+                const modelSet = new Set(modelList)
+                const dictPasswords = pwInfo.passwords.filter(pw => !modelSet.has(pw))
+                const dictSet = new Set([...modelList, ...dictPasswords])
                 const candidates = solved.filter(pw => !dictSet.has(pw))
 
-                ns.print(`[dnet] ${neighbor} auth: ${dictPasswords.length} file passwords + ${candidates.length} candidates, hint="${hint}"`)
+                ns.print(`[dnet] ${neighbor} auth: model=${model ? model.name : `none (${details.modelId ?? details.model ?? '?'})`} ${modelList.length} model + ${dictPasswords.length} file passwords + ${candidates.length} candidates, hint="${hint}"`)
 
                 let authed = false
                 let aborted = false
@@ -975,8 +1020,11 @@ export async function main(ns) {
                     return false
                 }
 
+                // 0th: dictionary for the server's model
+                if (modelList.length > 0) authed = await tryPasswords(modelList, `model ${model.name}`)
+
                 // 1st: passwords from password list files
-                if (dictPasswords.length > 0) authed = await tryPasswords(dictPasswords, 'password file')
+                if (!authed && !aborted && dictPasswords.length > 0) authed = await tryPasswords(dictPasswords, 'password file')
 
                 // 2nd: heartbleed
                 let bleedPasswords = []
