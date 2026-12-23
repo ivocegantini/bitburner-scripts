@@ -815,6 +815,15 @@ async function pullTxtFromNeighbor(ns, host, neighbor) {
     return pulled
 }
 
+/** True if darknet.js is already running on the server (invaded by some instance) */
+function isAlreadyInvaded(ns, server) {
+    try {
+        return ns.ps(server).some(p => p.filename === SCRIPT_NAME)
+    } catch (e) {
+        return false
+    }
+}
+
 /** Ensure all scripts exist on this server, copying from home if needed */
 async function ensureScripts(ns, host) {
     if (host === 'home') return
@@ -927,8 +936,12 @@ export async function main(ns) {
 
             let hasSession = details.hasSession
 
-            // Auth (skip if already authenticated)
-            if (!hasSession) {
+            // Another darknet.js instance (from another parent) may have already invaded it
+            const invadedByOther = !hasSession && isAlreadyInvaded(ns, neighbor)
+            if (invadedByOther) ns.print(`[dnet] ${neighbor} already invaded (darknet.js running) — skipping auth`)
+
+            // Auth (skip if already authenticated or invaded by another instance)
+            if (!hasSession && !invadedByOther) {
                 const hint = details.passwordHint || ''
                 const data = details.data || ''
                 const solved = solvePassword(hint, data, neighbor)
@@ -941,18 +954,33 @@ export async function main(ns) {
                 ns.print(`[dnet] ${neighbor} auth: ${dictPasswords.length} file passwords + ${candidates.length} candidates, hint="${hint}"`)
 
                 let authed = false
+                let aborted = false
+
+                /** Try a list of passwords; stops on success or if another instance invades the target */
+                const tryPasswords = async (list, label) => {
+                    for (let i = 0; i < list.length; i++) {
+                        if (i > 0 && i % 50 === 0 && isAlreadyInvaded(ns, neighbor)) {
+                            ns.print(`[dnet] ${neighbor} invaded by another instance — stopping ${label} attempts`)
+                            aborted = true
+                            return false
+                        }
+                        try {
+                            const r = await ns.dnet.authenticate(neighbor, list[i])
+                            if (r && r.success) {
+                                ns.print(`[dnet] ${neighbor} AUTH SUCCESS (${label}) with "${list[i]}" (attempt ${i + 1}/${list.length})`)
+                                return true
+                            }
+                        } catch (e) { /* try next */ }
+                    }
+                    return false
+                }
 
                 // 1st: passwords from password list files
-                for (const pw of dictPasswords) {
-                    try {
-                        const r = await ns.dnet.authenticate(neighbor, pw)
-                        if (r.success) { authed = true; hasSession = true; ns.print(`[dnet] ${neighbor} AUTH SUCCESS (password file) with "${pw}"`); break }
-                    } catch (e) { /* try next */ }
-                }
+                if (dictPasswords.length > 0) authed = await tryPasswords(dictPasswords, 'password file')
 
                 // 2nd: heartbleed
                 let bleedPasswords = []
-                if (!authed) try {
+                if (!authed && !aborted) try {
                     const logs = await ns.dnet.heartbleed(neighbor)
                     if (logs && logs.length > 0) {
                         ns.print(`[dnet] ${neighbor} BLEED: ${JSON.stringify(logs).substring(0, 300)}`)
@@ -986,35 +1014,20 @@ export async function main(ns) {
                 } catch (e) { /* not available */ }
 
                 // Heartbleed passwords — cap at 500
-                if (bleedPasswords.length > 0) {
+                if (!authed && !aborted && bleedPasswords.length > 0) {
                     const bleedCapped = [...new Set(bleedPasswords)].slice(0, 500)
                     ns.print(`[dnet] ${neighbor} heartbleed: ${bleedCapped.length} candidates`)
-                    for (const pw of bleedCapped) {
-                        try {
-                            const r = await ns.dnet.authenticate(neighbor, pw)
-                            if (r.success) { authed = true; hasSession = true; ns.print(`[dnet] ${neighbor} AUTH SUCCESS (bleed) with "${pw}"`); break }
-                        } catch (e) { /* try next */ }
-                    }
+                    authed = await tryPasswords(bleedCapped, 'bleed')
                 }
 
                 // 3rd: hint-based candidate list — HARD CAP at 50k
-                if (!authed && candidates.length > 0) {
-                    const maxAttempts = Math.min(candidates.length, 50000)
-                    for (let i = 0; i < maxAttempts; i++) {
-                        const pw = candidates[i]
-                        try {
-                            const r = await ns.dnet.authenticate(neighbor, pw)
-                            if (r.success) {
-                                authed = true
-                                hasSession = true
-                                ns.print(`[dnet] ${neighbor} AUTH SUCCESS with "${pw}" (attempt ${i+1}/${maxAttempts})`)
-                                break
-                            }
-                        } catch (e) { /* try next */ }
-                    }
+                if (!authed && !aborted && candidates.length > 0) {
+                    authed = await tryPasswords(candidates.slice(0, 50000), 'hint')
                 }
 
-                if (!authed) {
+                if (authed) hasSession = true
+
+                if (!authed && !aborted) {
                     ns.print(`[dnet] ${neighbor} AUTH FAILED: tried ${candidates.length} candidates`)
                 }
             } else {
