@@ -4,7 +4,8 @@ import {
     getNsDataThroughFile_Custom, runCommand_Custom, waitForProcessToComplete_Custom,
     tryGetBitNodeMultipliers_Custom, getActiveSourceFiles_Custom,
     getFnRunViaNsExec, getFnIsAliveViaNsPs, autoRetry,
-    enableBn1Challenge, isBn1ChallengeActive, bn1ChallengeFile, bn1ChallengeMaxRam, bn1ChallengeMaxCores
+    enableBn1Challenge, isBn1ChallengeActive, bn1ChallengeFile, bn1ChallengeMaxRam, bn1ChallengeMaxCores,
+    isCorporationManaged
 } from './helpers.js'
 
 // the purpose of the daemon is: it's our global starting point.
@@ -132,6 +133,8 @@ function shouldReserveMoney() {
         if (playerMoney >= (bitnodeMults.FourSigmaMarketDataApiCost * 25000000000) / 2)
             return true; // Start saving if we're half-way to buying 4S market access  
     }
+    if (options.corporation && 3 in dictSourceFiles && !_ns.corporation.hasCorporation() && playerMoney >= 75E9)
+        return true; // Start saving if we're half-way to founding a corporation
     return false;
 }
 
@@ -194,6 +197,7 @@ const argsSchema = [
     ['train-for-covenant', false], // Once all sleeves are bought and fully trained (sync 100%, shock 0%, all augs), train the player's combat stats at the gym until ready for The Covenant
     ['covenant-min-sleeves', 3], // Number of sleeves required before --train-for-covenant starts training the player
     ['challenge-bn1', false], // (BN1 only) Challenge "Destroy BN1 with at most 128GB and 1 core": never upgrade home beyond these limits. Stays active until the end of the BN, even across resets.
+    ['corporation', false], // Create and manage a corporation (requires BN3 or SF3). Once started, keeps going until the end of the BN, even across resets.
 ];
 
 export function autocomplete(data, args) {
@@ -260,6 +264,8 @@ export async function main(ns) {
     if (verbose) log('-v - Verbose logging activated!');
     if (runOnce) log('-o - Run-once mode activated!');
     if (options['train-for-covenant']) log(`--train-for-covenant - Will train combat stats for The Covenant once ${options['covenant-min-sleeves']} sleeves are bought and fully trained`);
+    if (options.corporation && !(3 in dictSourceFiles))
+        log("WARNING: Ran with '--corporation' flag, but this has no effect without access to corporations (requires BN3 or SF3).", true, 'warning');
     if (loopingMode) {
         log('--looping-mode - scheduled remote tasks will loop themselves');
         cycleTimingDelay = 0;
@@ -287,6 +293,7 @@ export async function main(ns) {
             shouldRun: () => 4 in dictSourceFiles && (ns.getServerMaxRam("home") >= 128 / (2 ** dictSourceFiles[4])) // Higher SF4 levels result in lower RAM requirements
         },
         { name: "bladeburner.js", tail: openTailWindows, shouldRun: () => 7 in dictSourceFiles && (ns.getResetInfo?.()?.currentNode ?? playerStats.bitNodeN) != 8 }, // Script to create manage bladeburner for us
+        { name: "corporation.js", tail: openTailWindows, shouldRun: () => 3 in dictSourceFiles && (options.corporation || isCorporationManaged(ns)) }, // Script to create and manage a corporation for us
         // Note: darknet.js is managed by darknet-launcher.js (periodic script) which copies it to darkweb and runs it there
     ];
     asynchronousHelpers.forEach(helper => helper.name = getFilePath(helper.name));

@@ -357,6 +357,17 @@ export function isBn1ChallengeActive(ns) {
     return resetInfo.currentNode === 1 && ns.read(getFilePath(bn1ChallengeFile)) === String(resetInfo.lastNodeReset);
 }
 
+// Written by corporation.js to remember what was already done for the current corporation.
+export const corporationStateFile = 'Flags/corporation-steps.txt';
+
+/** @param {NS} ns 
+ * True if corporation.js was started in the current BitNode. Since corporations persist when installing augmentations, and scripts
+ * are then restarted without arguments, this lets us know that we should keep managing it. **/
+export function isCorporationManaged(ns) {
+    try { return JSON.parse(ns.read(getFilePath(corporationStateFile))).resetId === ns.getResetInfo().lastNodeReset; }
+    catch { return false; } // No such file
+}
+
 /** @param {NS} ns 
  * Return bitnode multiplers, or null if they cannot be accessed. **/
 export async function tryGetBitNodeMultipliers(ns) {

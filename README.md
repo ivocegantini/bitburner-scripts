@@ -20,6 +20,17 @@ Near the top of the initializer for `daemon.js`, there are a list of external sc
 - It stays active across augmentation installs and restarts (even without the flag), until you leave the BitNode. To give up on it, run `rm Flags/challenge-bn1.txt`.
 - Purchased servers are not limited. Upgrades you buy manually in the game's UI cannot be blocked.
 
+## Corporation
+
+`run daemon.js --corporation` creates and manages a corporation (requires BN3 or SF3) by running `corporation.js`, which can also be run on its own. It needs about 28 GB of free RAM on home.
+- It starts with Agriculture, then uses the money from each investment round to add Chemical, Tobacco, Pharmaceutical and Healthcare. After the 4th round it goes public and pays dividends.
+- In BN3 or with SF3.3, everything is automatic. Otherwise, the corporation APIs must first be bought with corporation funds, so a few steps have to be done by hand. The script's log explains each one. When done, click the button in the log or use `run corporation.js --confirm` to continue.
+- Outside of BN3, it waits until you have $150b to found the corporation.
+- Dividends start at `--dividend-rate` (10% of profits), and are raised up to `--max-dividend-rate` (50%) while they pay less than `--target-income` ($1m/s).
+- Once the corporation is worth $100t, each faction you're in is bribed once, with enough reputation to unlock donations after the next reset. Use `--no-bribes` to disable this.
+- To change these options, start `corporation.js` yourself before `daemon.js`.
+- It keeps running across augmentation installs (even without the flag), until you leave the BitNode. To stop, kill `corporation.js` and run `rm Flags/corporation-steps.txt`.
+
 ## Aliases
 
 You may find it useful to set up one or more aliases with the default options you like rather than editing the file itself. (Pro-tip, aliases support tab-auto-completion). I personally use the following aliases:
