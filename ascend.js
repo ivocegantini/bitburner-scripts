@@ -1,4 +1,4 @@
-import { getFilePath, runCommand, waitForProcessToComplete, getNsDataThroughFile, getActiveSourceFiles, log } from './helpers.js'
+import { getFilePath, runCommand, waitForProcessToComplete, getNsDataThroughFile, getActiveSourceFiles, isBn1ChallengeActive, log } from './helpers.js'
 
 const defaultScriptsToKill = ['daemon.js', 'gangs.js', 'sleeves.js', 'work-for-factions.js', 'farm-intelligence.js', 'hacknet-upgrade-manager.js']
     .map(s => getFilePath(s));
@@ -110,9 +110,13 @@ export async function main(ns) {
     }
 
     // STEP 7: Buy whatever home CPU upgrades we can afford
-    log(ns, 'Try Upgrade Home Cores...', true, 'info');
-    pid = await runCommand(ns, `while(ns.upgradeHomeCores()); { await ns.sleep(10); }`, '/Temp/upgrade-home-ram.js');
-    await waitForProcessToComplete(ns, pid, true); // Wait for the script to shut down, indicating it has bought all it can.
+    if (isBn1ChallengeActive(ns))
+        log(ns, 'BN1 challenge is active: Skipping home core upgrades.', true, 'info');
+    else {
+        log(ns, 'Try Upgrade Home Cores...', true, 'info');
+        pid = await runCommand(ns, `while(ns.upgradeHomeCores()); { await ns.sleep(10); }`, '/Temp/upgrade-home-ram.js');
+        await waitForProcessToComplete(ns, pid, true); // Wait for the script to shut down, indicating it has bought all it can.
+    }
 
     // TODO: If in corporation, and buyback shares is available, buy as many as we can afford
     // TODO: Anything to do for Bladeburner?

@@ -335,6 +335,28 @@ export async function getActiveSourceFiles_Custom(ns, fnGetNsDataThroughFile, in
     return dictSourceFiles;
 }
 
+// Limits of the BN1 challenge: "Destroy BN1 with at most 128GB and 1 core" (only the home server counts)
+export const bn1ChallengeMaxRam = 128;
+export const bn1ChallengeMaxCores = 1;
+// Remembers that the challenge is active, since scripts are restarted without arguments after installing augmentations.
+export const bn1ChallengeFile = 'Flags/challenge-bn1.txt';
+
+/** @param {NS} ns 
+ * Persist that the BN1 challenge is active for the current BN1 run. Returns false (and does nothing) outside of BN1. **/
+export function enableBn1Challenge(ns) {
+    const resetInfo = ns.getResetInfo();
+    if (resetInfo.currentNode !== 1) return false;
+    ns.write(getFilePath(bn1ChallengeFile), String(resetInfo.lastNodeReset), "w");
+    return true;
+}
+
+/** @param {NS} ns 
+ * True if the BN1 challenge was enabled during the current BN1 run. (Entering any bitnode, even BN1 again, invalidates the file) **/
+export function isBn1ChallengeActive(ns) {
+    const resetInfo = ns.getResetInfo();
+    return resetInfo.currentNode === 1 && ns.read(getFilePath(bn1ChallengeFile)) === String(resetInfo.lastNodeReset);
+}
+
 /** @param {NS} ns 
  * Return bitnode multiplers, or null if they cannot be accessed. **/
 export async function tryGetBitNodeMultipliers(ns) {

@@ -3,7 +3,8 @@ import {
     scanAllServers, hashCode, disableLogs, log as logHelper, getFilePath,
     getNsDataThroughFile_Custom, runCommand_Custom, waitForProcessToComplete_Custom,
     tryGetBitNodeMultipliers_Custom, getActiveSourceFiles_Custom,
-    getFnRunViaNsExec, getFnIsAliveViaNsPs, autoRetry
+    getFnRunViaNsExec, getFnIsAliveViaNsPs, autoRetry,
+    enableBn1Challenge, isBn1ChallengeActive, bn1ChallengeFile, bn1ChallengeMaxRam, bn1ChallengeMaxCores
 } from './helpers.js'
 
 // the purpose of the daemon is: it's our global starting point.
@@ -134,6 +135,28 @@ function shouldReserveMoney() {
     return false;
 }
 
+/** @param {NS} ns 
+ * Enables the BN1 challenge if requested (and still possible). Also reports a challenge enabled by a prior launch. **/
+async function setupBn1Challenge(ns, requested) {
+    if (requested && !isBn1ChallengeActive(ns)) {
+        const currentNode = ns.getResetInfo().currentNode;
+        const homeRam = ns.getServerMaxRam("home");
+        let homeCores = null;
+        try { homeCores = await getNsDataThroughFile(ns, `ns.getServer("home").cpuCores`, '/Temp/home-cores.txt'); }
+        catch { log(`WARNING: --challenge-bn1 could not check the number of home cores. Make sure it is ${bn1ChallengeMaxCores}.`, true, 'warning'); }
+        if (currentNode !== 1)
+            log(`WARNING: --challenge-bn1 ignored: it can only be enabled in BN1 (currently in BN${currentNode}).`, true, 'warning');
+        else if (homeRam > bn1ChallengeMaxRam || homeCores > bn1ChallengeMaxCores)
+            log(`ERROR: --challenge-bn1 ignored: home already exceeds the limit of ${formatRam(bn1ChallengeMaxRam)} and ${bn1ChallengeMaxCores} core ` +
+                `(has ${formatRam(homeRam)} and ${homeCores ?? '?'} cores). The challenge is no longer possible in this BN1 run.`, true, 'error');
+        else
+            enableBn1Challenge(ns);
+    }
+    if (isBn1ChallengeActive(ns))
+        log(`--challenge-bn1 - Home will not be upgraded beyond ${formatRam(bn1ChallengeMaxRam)} and ${bn1ChallengeMaxCores} core. ` +
+            `Do not upgrade it manually! (To give up on the challenge, run: rm ${getFilePath(bn1ChallengeFile)})`, true, 'info');
+}
+
 let options;
 const argsSchema = [
     ['h', false], // Do nothing but hack, no prepping (drains servers to 0 money, if you want to do that for some reason)
@@ -170,6 +193,7 @@ const argsSchema = [
     ['initial-hack-xp-time', 10], // Seconds. Set to 0 to not do any hack-xp grinding at startup. By default, if early in an augmentation, will start with a little study to boost hack XP
     ['train-for-covenant', false], // Once all sleeves are bought and fully trained (sync 100%, shock 0%, all augs), train the player's combat stats at the gym until ready for The Covenant
     ['covenant-min-sleeves', 3], // Number of sleeves required before --train-for-covenant starts training the player
+    ['challenge-bn1', false], // (BN1 only) Challenge "Destroy BN1 with at most 128GB and 1 core": never upgrade home beyond these limits. Stays active until the end of the BN, even across resets.
 ];
 
 export function autocomplete(data, args) {
@@ -247,6 +271,7 @@ export async function main(ns) {
     queueDelay = options['queue-delay'];
     maxBatches = options['max-batches'];
     homeReservedRam = options['reserved-ram']
+    await setupBn1Challenge(ns, options['challenge-bn1']);
 
     // These scripts are started once and expected to run forever (or terminate themselves when no longer needed)
     const openTailWindows = !options['no-tail-windows'];

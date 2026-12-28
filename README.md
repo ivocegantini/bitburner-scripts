@@ -13,6 +13,13 @@ Default behaviours are to try to "balance" priorities and give most things an eq
 
 Near the top of the initializer for `daemon.js`, there are a list of external scripts that are spawned initially, and periodically. Some of these can be commented out if you would rather not have that script run automatically (for example `work-for-factions` if you would like to manually choose how to spend your "focus" times.) Once you've downloaded this file, you should customize it with the default options you like, and comment out the external scripts you don't want to run.
 
+## BN1 Challenge
+
+`run daemon.js --challenge-bn1` plays for the achievement "Destroy BN1 with at most 128GB and 1 core". `Tasks/ram-manager.js` will stop at 128 GB of home RAM, and `ascend.js` will not buy home cores.
+- It can only be enabled in BN1, while home is still within those limits. Otherwise a message is shown and the daemon runs normally.
+- It stays active across augmentation installs and restarts (even without the flag), until you leave the BitNode. To give up on it, run `rm Flags/challenge-bn1.txt`.
+- Purchased servers are not limited. Upgrades you buy manually in the game's UI cannot be blocked.
+
 ## Aliases
 
 You may find it useful to set up one or more aliases with the default options you like rather than editing the file itself. (Pro-tip, aliases support tab-auto-completion). I personally use the following aliases:

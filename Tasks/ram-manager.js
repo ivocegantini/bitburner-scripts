@@ -1,4 +1,4 @@
-import { formatMoney, formatRam } from '../helpers.js'
+import { formatMoney, formatRam, isBn1ChallengeActive, bn1ChallengeMaxRam } from '../helpers.js'
 
 const max_ram = 2 ** 30;
 
@@ -19,12 +19,15 @@ export async function main(ns) {
     const reserve = (options['reserve'] != null ? options['reserve'] : Number(ns.read("reserve.txt") || 0));
     const money = ns.getServerMoneyAvailable("home");
     let spendable = Math.min(money - reserve, money * options.budget);
+    const challengeActive = isBn1ChallengeActive(ns);
     // Quickly buy as many upgrades as we can within the budget
     do {
         let currentRam = ns.getServerMaxRam("home");
         if (currentRam >= max_ram)
             return ns.print(`We're at max home RAM (${formatRam(currentRam)})`);
         const nextRam = currentRam * 2;
+        if (challengeActive && nextRam > bn1ChallengeMaxRam)
+            return ns.print(`BN1 challenge is active: Keeping home RAM at ${formatRam(currentRam)} (limit: ${formatRam(bn1ChallengeMaxRam)})`);
         const upgradeDesc = `home RAM from ${formatRam(currentRam)} to ${formatRam(nextRam)}`;
         // v3: ns.getUpgradeHomeRamCost() removed, use ns.singularity.getUpgradeHomeRamCost() or just try
         let cost;
