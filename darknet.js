@@ -881,7 +881,7 @@ async function copyPasswordFiles(ns, host, neighbor, files) {
  */
 async function pullTxtFromNeighbor(ns, host, neighbor) {
     let remoteTxt = []
-    try { remoteTxt = ns.ls(neighbor, '.txt').filter(f => f.endsWith('.txt')) } catch (e) { return [] }
+    try { remoteTxt = ns.ls(neighbor, '.txt').filter(f => f.endsWith('.txt') && !f.includes(PEERS_PREFIX)) } catch (e) { return [] }
     const missing = remoteTxt.filter(f => !ns.fileExists(f, host))
     if (missing.length === 0) return []
     const pulled = []
@@ -892,6 +892,23 @@ async function pullTxtFromNeighbor(ns, host, neighbor) {
     }
     if (pulled.length > 0) ns.print(`[dnet] ${neighbor} TXT -> ${host}: ${pulled.join(', ')}`)
     return pulled
+}
+
+const PEERS_PREFIX = 'Temp/dnet-peers-' // Keep in sync with Tasks/darknet-backdoor.js
+const PEERS_REFRESH_MS = 60000
+const lastPeersReports = {} // By host, since the game may share this module between servers
+
+/** Send this server's neighbors to home, where Tasks/darknet-backdoor.js uses them to find routes */
+async function reportPeersToHome(ns, host, peers) {
+    const content = JSON.stringify({ host, peers })
+    const last = lastPeersReports[host]
+    if (last && content === last.content && Date.now() - last.time < PEERS_REFRESH_MS) return
+    // Host names may have characters that are not valid in file names
+    const file = `${PEERS_PREFIX}${host.replace(/[^a-zA-Z0-9]/g, c => `_${c.charCodeAt(0)}_`)}.txt`
+    try {
+        ns.write(file, content, 'w')
+        if (host === 'home' || await ns.scp(file, 'home', host)) lastPeersReports[host] = { content, time: Date.now() }
+    } catch (e) { ns.print(`[dnet] PEERS -> home ERROR: ${e}`) }
 }
 
 /** True if darknet.js is already running on the server (invaded by some instance) */
@@ -988,6 +1005,8 @@ export async function main(ns) {
             await ns.asleep(500)
             continue
         }
+
+        if (peers) await reportPeersToHome(ns, host, peers)
 
         if (!peers || peers.length === 0) {
             await ns.asleep(500)

@@ -327,6 +327,8 @@ export async function main(ns) {
         { interval: 32000, name: "host-manager.js", requiredServer: "home", args: () => ['--reserve-percent', Math.min(0.9, 0.1 * Object.values(dictSourceFiles).reduce((t, v) => t + v, 0)), '--utilization-trigger', '0'], shouldRun: () => { if (shouldReserveMoney() || !shouldImproveHacking()) return false; let utilization = getTotalNetworkUtilization(); return utilization >= maxUtilization || utilization > 0.80 && maxTargets < 20 || utilization > 0.50 && maxTargets < 5; } },
         // Backdoor all servers
         { interval: 33000, name: "/Tasks/backdoor-all-servers.js", requiredServer: "home", shouldRun: () => 4 in dictSourceFiles, tail: true },
+        // Backdoor a few darknet servers (limited, since too many backdoors make the darknet unstable)
+        { interval: 34000, name: "/Tasks/darknet-backdoor.js", requiredServer: "home", shouldRun: () => 4 in dictSourceFiles && ns.serverExists("darkweb") && doesFileExist("/darknet.js") },
         // Train combat stats for The Covenant once all sleeves are bought and fully trained
         { interval: 34000, name: "/Tasks/covenant-trainer.js", requiredServer: "home", shouldRun: () => options['train-for-covenant'] && 4 in dictSourceFiles && 10 in dictSourceFiles, args: () => ['--min-sleeves', options['covenant-min-sleeves']] },
     ];
