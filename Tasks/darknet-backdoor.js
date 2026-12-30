@@ -19,6 +19,16 @@ const DEFAULT_MAX_BACKDOORS = 2
 const SPAWN_DELAY = 50 // Time for the helper script to start the backdoor before we connect back to home
 const INSTALL_TIME = 4500 // The game always takes 4s to backdoor a darknet server
 
+/** Darknet servers can disappear at any time, and ns.getServer throws when the host no longer exists.
+ * @param {NS} ns
+ * @returns {Server|null} null if the server is gone or offline */
+function getOnlineServer(ns, host) {
+    try {
+        const server = ns.getServer(host)
+        return server.isOnline === false ? null : server
+    } catch (e) { return null }
+}
+
 /** @param {NS} ns */
 export async function main(ns) {
     if (!ns.singularity || typeof ns.singularity.installBackdoor !== 'function') {
@@ -35,7 +45,7 @@ export async function main(ns) {
     for (const file of ns.ls('home', PEERS_PREFIX)) {
         try {
             const { host, peers } = JSON.parse(ns.read(file))
-            if (ns.getServer(host).isOnline === false) ns.rm(file, 'home')
+            if (!getOnlineServer(ns, host)) ns.rm(file, 'home')
             else peersOf[host] = peers
         } catch (e) { ns.print(`Ignoring ${file}: ${e}`) }
     }
@@ -58,8 +68,8 @@ export async function main(ns) {
     const known = new Set([...Object.keys(peersOf), ...Object.values(peersOf).flat()])
     const servers = [...known]
         .filter(s => s !== 'home' && s !== ENTRY && !stasisLinked.includes(s))
-        .map(s => ns.getServer(s))
-        .filter(s => s.isOnline !== false)
+        .map(s => getOnlineServer(ns, s)) // Peer lists may still mention servers that no longer exist
+        .filter(s => s !== null)
     let installed = servers.filter(s => s.backdoorInstalled).length
 
     // Deepest servers first: those benefit the most from a direct connection
@@ -83,11 +93,15 @@ export async function main(ns) {
             pid = ns.run(getFilePath('/Tasks/backdoor-all-servers.js.backdoor-one.js'), 1, target)
             if (pid === 0) return ns.print('Not enough RAM to run the backdoor helper. Will try again later.')
             await ns.sleep(SPAWN_DELAY)
+        } catch (e) {
+            if (getOnlineServer(ns, target) && routes[target].every(hop => getOnlineServer(ns, hop))) throw e
+            ns.print(`A server on the route to ${target} no longer exists: ${routes[target].join(' > ')}`)
+            continue
         } finally {
             ns.singularity.connect('home')
         }
         await ns.sleep(INSTALL_TIME)
-        if (ns.getServer(target).backdoorInstalled) {
+        if (getOnlineServer(ns, target)?.backdoorInstalled) {
             installed++
             ns.print(`Backdoor installed on ${target}`)
         } else ns.print(`Backdoor on ${target} not confirmed`)
