@@ -772,128 +772,6 @@ function modelPasswords(details) {
     return null
 }
 
-/**
- * Central database (on home) of passwords that worked, stored as a JSON array.
- * Darknet servers cannot write to home directly, so they pull a copy, merge, and scp it back.
- */
-const PW_DB = 'dnet-passwords-db.txt'
-
-function readPasswordDb(ns) {
-    try {
-        const raw = ns.read(PW_DB)
-        if (!raw) return []
-        const parsed = JSON.parse(raw)
-        return Array.isArray(parsed) ? parsed.map(String) : []
-    } catch (e) {
-        return []
-    }
-}
-
-/** Refresh the local copy of the database from home */
-async function syncPasswordDbFromHome(ns, host) {
-    if (host === 'home') return
-    try {
-        if (ns.fileExists(PW_DB, 'home')) await ns.scp(PW_DB, host, 'home')
-    } catch (e) { /* ignore */ }
-}
-
-/** Record a password that worked in the central database on home */
-async function recordPassword(ns, host, pw) {
-    await syncPasswordDbFromHome(ns, host)
-    const db = readPasswordDb(ns)
-    if (db.includes(pw)) return
-    db.push(pw)
-    ns.write(PW_DB, JSON.stringify(db), 'w')
-    if (host !== 'home') {
-        try { await ns.scp(PW_DB, 'home', host) } catch (e) { ns.print(`[dnet] PWDB -> home ERROR: ${e}`) }
-    }
-    ns.print(`[dnet] PWDB: recorded "${pw}" (${db.length} passwords)`)
-}
-
-const PASSWORD_FILE_PREFIX = 'some common passwords include'
-
-/** True if the text content looks like a comma-separated password list file */
-function isPasswordFileContent(content) {
-    return typeof content === 'string' &&
-        content.trim().toLowerCase().startsWith(PASSWORD_FILE_PREFIX)
-}
-
-/** Parse "Some common passwords include: a, b, c." into ['a', 'b', 'c'] */
-function parsePasswordFile(content) {
-    let body = content.trim().slice(PASSWORD_FILE_PREFIX.length)
-    body = body.replace(/^\s*[:\-]?\s*/, '')
-    return body.split(',')
-        .map(s => s.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/\.$/, '').trim())
-        .filter(s => s.length > 0)
-}
-
-/**
- * Scan local .txt files and return those that are password lists.
- * ns.read only works on the server the script runs on, so this only inspects `host`.
- * @returns {{files: string[], passwords: string[]}}
- */
-function findPasswordFiles(ns, host) {
-    const files = []
-    const passwords = []
-    let txtFiles = []
-    try { txtFiles = ns.ls(host, '.txt').filter(f => f.endsWith('.txt')) } catch (e) { return { files, passwords } }
-    for (const file of txtFiles) {
-        let content = ''
-        try { content = ns.read(file) } catch (e) { continue }
-        if (!isPasswordFileContent(content)) continue
-        files.push(file)
-        passwords.push(...parsePasswordFile(content))
-    }
-    return { files, passwords: [...new Set(passwords)] }
-}
-
-/** Copy password files from this server to home so every server can receive them */
-async function sharePasswordFilesToHome(ns, host, files) {
-    if (host === 'home' || files.length === 0) return
-    let homeFiles = []
-    try { homeFiles = ns.ls('home', '.txt') } catch (e) { /* ignore */ }
-    const missing = files.filter(f => !homeFiles.includes(f))
-    if (missing.length === 0) return
-    try {
-        const ok = await ns.scp(missing, 'home', host)
-        ns.print(`[dnet] PWFILES -> home: ${missing.join(', ')} ok=${ok}`)
-    } catch (e) {
-        ns.print(`[dnet] PWFILES -> home ERROR: ${e}`)
-    }
-}
-
-/** Copy password files to a neighbor: from home first, falling back to this server */
-async function copyPasswordFiles(ns, host, neighbor, files) {
-    for (const file of files) {
-        let ok = false
-        try { ok = await ns.scp(file, neighbor, 'home') } catch (e) { /* fallback below */ }
-        if (!ok && host !== 'home') {
-            try { ok = await ns.scp(file, neighbor, host) } catch (e) { /* ignore */ }
-        }
-        ns.print(`[dnet] ${neighbor} PWFILE ${file}: ${ok}`)
-    }
-}
-
-/**
- * Pull .txt files from a neighbor (child) server into this server, so they can be
- * inspected locally (ns.read only reads the current server) and replicated later.
- * @returns {string[]} files that were copied
- */
-async function pullTxtFromNeighbor(ns, host, neighbor) {
-    let remoteTxt = []
-    try { remoteTxt = ns.ls(neighbor, '.txt').filter(f => f.endsWith('.txt') && !f.includes(PEERS_PREFIX)) } catch (e) { return [] }
-    const missing = remoteTxt.filter(f => !ns.fileExists(f, host))
-    if (missing.length === 0) return []
-    const pulled = []
-    for (const file of missing) {
-        try {
-            if (await ns.scp(file, host, neighbor)) pulled.push(file)
-        } catch (e) { /* ignore */ }
-    }
-    if (pulled.length > 0) ns.print(`[dnet] ${neighbor} TXT -> ${host}: ${pulled.join(', ')}`)
-    return pulled
-}
-
 const PEERS_PREFIX = 'Temp/dnet-peers-' // Keep in sync with Tasks/darknet-backdoor.js
 const PEERS_REFRESH_MS = 60000
 const lastPeersReports = {} // By host, since the game may share this module between servers
@@ -979,17 +857,6 @@ export async function main(ns) {
         // Re-check scripts
         await ensureScripts(ns, host)
 
-        // Discover password list files (.txt starting with "Some common passwords include")
-        let pwInfo = findPasswordFiles(ns, host)
-
-        // Load the central database of passwords that worked
-        await syncPasswordDbFromHome(ns, host)
-        const pwDb = readPasswordDb(ns)
-        if (pwInfo.files.length > 0) {
-            ns.print(`[dnet] PWFILES on ${host}: ${pwInfo.files.join(', ')} (${pwInfo.passwords.length} passwords)`)
-            await sharePasswordFilesToHome(ns, host, pwInfo.files)
-        }
-
         // Free RAM
         try {
             const blocked = await ns.dnet.getBlockedRam(host)
@@ -1047,20 +914,13 @@ export async function main(ns) {
                 const hint = details.passwordHint || ''
                 const data = details.data || ''
                 const solved = solvePassword(hint, data, neighbor)
-                // Passwords from discovered password files are tried FIRST, so they are
-                // removed from the hint-based list to avoid testing them twice
-                // Model dictionary comes before everything else
+                // The model dictionary is tried first, so it is removed from the hint-based list to avoid testing passwords twice
                 const model = modelPasswords(details)
                 const modelList = model ? model.list : []
                 const modelSet = new Set(modelList)
-                // Then passwords that already worked (central database on home)
-                const dbPasswords = [...new Set(pwDb)].filter(pw => !modelSet.has(pw))
-                const usedSet = new Set([...modelList, ...dbPasswords])
-                const dictPasswords = pwInfo.passwords.filter(pw => !usedSet.has(pw))
-                const dictSet = new Set([...usedSet, ...dictPasswords])
-                const candidates = solved.filter(pw => !dictSet.has(pw))
+                const candidates = solved.filter(pw => !modelSet.has(pw))
 
-                ns.print(`[dnet] ${neighbor} auth: model=${model ? model.name : `none (${details.modelId ?? details.model ?? '?'})`} ${modelList.length} model + ${dbPasswords.length} db + ${dictPasswords.length} file passwords + ${candidates.length} candidates, hint="${hint}"`)
+                ns.print(`[dnet] ${neighbor} auth: model=${model ? model.name : `none (${details.modelId ?? details.model ?? '?'})`} ${modelList.length} model + ${candidates.length} candidates, hint="${hint}"`)
 
                 let authed = false
                 let aborted = false
@@ -1077,8 +937,6 @@ export async function main(ns) {
                             const r = await ns.dnet.authenticate(neighbor, list[i])
                             if (r && r.success) {
                                 ns.print(`[dnet] ${neighbor} AUTH SUCCESS (${label}) with "${list[i]}" (attempt ${i + 1}/${list.length})`)
-                                await recordPassword(ns, host, list[i])
-                                if (!pwDb.includes(list[i])) pwDb.push(list[i])
                                 return true
                             }
                         } catch (e) { /* try next */ }
@@ -1086,16 +944,10 @@ export async function main(ns) {
                     return false
                 }
 
-                // 0th: dictionary for the server's model
+                // 1st: dictionary for the server's model
                 if (modelList.length > 0) authed = await tryPasswords(modelList, `model ${model.name}`)
 
-                // 1st: passwords that already worked on other servers (central database)
-                if (!authed && !aborted && dbPasswords.length > 0) authed = await tryPasswords(dbPasswords, 'password db')
-
-                // 2nd: passwords from password list files
-                if (!authed && !aborted && dictPasswords.length > 0) authed = await tryPasswords(dictPasswords, 'password file')
-
-                // 3rd: heartbleed
+                // 2nd: heartbleed
                 let bleedPasswords = []
                 if (!authed && !aborted) try {
                     const logs = await ns.dnet.heartbleed(neighbor)
@@ -1137,7 +989,7 @@ export async function main(ns) {
                     authed = await tryPasswords(bleedCapped, 'bleed')
                 }
 
-                // 4th: hint-based candidate list — HARD CAP at 50k
+                // 3rd: hint-based candidate list — HARD CAP at 50k
                 if (!authed && !aborted && candidates.length > 0) {
                     authed = await tryPasswords(candidates.slice(0, 50000), 'hint')
                 }
@@ -1160,18 +1012,6 @@ export async function main(ns) {
             } catch (e) {
                 ns.print(`[dnet] ${neighbor} SCP ERROR: ${e}`)
             }
-
-            // Pull .txt files from the child into this server for future replication
-            if (hasSession) {
-                const pulled = await pullTxtFromNeighbor(ns, host, neighbor)
-                if (pulled.length > 0) {
-                    pwInfo = findPasswordFiles(ns, host)
-                    await sharePasswordFilesToHome(ns, host, pwInfo.files)
-                }
-            }
-
-            // Copy password list files along with the scripts
-            await copyPasswordFiles(ns, host, neighbor, pwInfo.files)
 
             // Exec darknet.js on neighbor
             try {
