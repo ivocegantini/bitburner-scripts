@@ -112,16 +112,18 @@ async function automate(ns, command, fileName) {
     }
 }
 
-/** Alerts the player about something they must do. Only alerts once for each id, until the next reset.
+/** Shows the player instructions for something they must do in this script's tail window, with a popup pointing to it.
+ * Only alerts once for each id, until the next reset.
  * @param {NS} ns **/
 function manualStep(ns, id, title, instructions) {
+    const header = `===== PASSO MANUAL: ${title} =====`;
+    // Old log entries are eventually discarded, so print the instructions again if they're gone and still relevant
+    if (!alerted.has(id) || !ns.getScriptLogs().some(entry => entry.includes(header)))
+        log(ns, '\n' + [header, ...instructions].join('\n') + '\n');
     if (alerted.has(id)) return;
     alerted.add(id);
-    const lines = [`===== PASSO MANUAL: ${title} =====`, ...instructions];
-    log(ns, '\n' + lines.join('\n'), true);
-    ns.toast(`Passo manual: ${title}`, 'warning', 10000);
-    const escapeHtml = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-    ns.alert(lines.map(escapeHtml).join('<br>')); // Alerts are rendered as HTML
+    try { ns.ui.openTail(); } catch { /* The instructions can still be found in the log */ }
+    ns.alert(`Há um passo manual a fazer. Veja as instruções na janela de log (tail) do ${ns.getScriptName()}.`);
 }
 
 /** Log what we're waiting for, but only if that has changed, or once every minute.
@@ -393,7 +395,7 @@ async function finishWorldDaemon(ns, player, nextBn) {
         try { if (await destroyBitNode(ns, nextBn)) return true; }
         catch (error) { log(ns, `WARNING: Falha ao destruir o BitNode automaticamente (falta de RAM?): ${String(error)}`, true, 'warning'); }
     }
-    if (alerted.has('destroy')) return status(ns, 'destroy', `Pronto para destruir o BitNode. Aguardando você.`);
+    if (alerted.has('destroy')) status(ns, 'destroy', `Pronto para destruir o BitNode. Aguardando você.`);
     const command = [...findPath(ns, worldDaemon).map((host, i) => i == 0 ? 'home' : `connect ${host}`), 'backdoor'].join('; ');
     manualStep(ns, 'destroy', `Destruir o BN${resetInfo.currentNode}`, [
         `Tudo pronto para destruir este BitNode! Use no terminal:`,
