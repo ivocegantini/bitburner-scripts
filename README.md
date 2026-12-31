@@ -40,6 +40,15 @@ Near the top of the initializer for `daemon.js`, there are a list of external sc
 - The labyrinths in BN15 are not solved for you, and the last BlackOp of the Bladeburner route must be started by you.
 - When everything is ready, you are asked to run `finish-by-hacking.js --destroy`. To skip that and go straight to another BitNode, use e.g. `--finish-next-bn 5` (hacking route only, requires SF4).
 
+## IPvGO
+
+`run go.js` plays IPvGO by itself, one game after another. It needs about 10 GB of free RAM, and is not started by `daemon.js`.
+- Use `run go.js --suggest` to play by yourself instead. The best moves are highlighted on the board (1 = best) whenever it's your turn.
+- By default, it plays the faction currently giving you the smallest bonus. Use e.g. `--opponent Daedalus --opponent Illuminati` to only play against some of them. Once you have The Red Pill, you can also use `--opponent w0r1d_d43m0n`.
+- The default `--size` is 9. Smaller boards are quicker, but are a lot harder against Illuminati, who starts with a few routers.
+- If it loses too often, increase `--think-time` (1000 milliseconds per move by default).
+- A game already in progress is finished first, because abandoning it counts as a loss.
+
 ## Aliases
 
 You may find it useful to set up one or more aliases with the default options you like rather than editing the file itself. (Pro-tip, aliases support tab-auto-completion). I personally use the following aliases:
