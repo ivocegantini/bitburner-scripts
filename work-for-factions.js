@@ -1,6 +1,6 @@
 import {
     getNsDataThroughFile, runCommand, getActiveSourceFiles, tryGetBitNodeMultipliers,
-    formatDuration, formatMoney, formatNumberShort, disableLogs, log
+    formatDuration, formatMoney, formatNumberShort, disableLogs, log, fastFinishWorkFile
 } from './helpers.js'
 
 let options;
@@ -104,9 +104,12 @@ export function autocomplete(data, args) {
 // Set by /Tasks/covenant-trainer.js (daemon.js --train-for-covenant) while the player should be training at the gym. Ignored if stale.
 const covenantTrainingFlagFile = '/Temp/covenant-training.txt';
 const isCovenantTraining = ns => !!ns && Date.now() - Number(ns.read(covenantTrainingFlagFile) || 0) < 2 * 60 * 1000;
+// Likewise, finish-by-hacking.js (daemon.js --fast-finish) works for the faction that sells The Red Pill.
+const isFastFinishWorking = ns => !!ns && Date.now() - Number(ns.read(fastFinishWorkFile) || 0) < 2 * 60 * 1000;
+const isPlayerReserved = ns => isCovenantTraining(ns) || isFastFinishWorking(ns);
 let _ns;
 // Bit of an ugly afterthought, but this is all over the place to break out of whatever we're doing and return to the main loop.
-const breakToMainLoop = () => Date.now() > mainLoopStart + checkForNewPrioritiesInterval || isCovenantTraining(_ns);
+const breakToMainLoop = () => Date.now() > mainLoopStart + checkForNewPrioritiesInterval || isPlayerReserved(_ns);
 
 /** @param {NS} ns */
 export async function main(ns) {
@@ -205,8 +208,8 @@ export async function main(ns) {
     mainLoopStart = Date.now();
     while (true) { // After each loop, we will repeat all prevous work "strategies" to see if anything new has been unlocked, and add one more "strategy" to the queue
         try {
-            if (isCovenantTraining(ns)) { // Player is training combat stats for The Covenant - stay out of the way
-                ns.print(`INFO: Player is training for The Covenant (covenant-trainer.js). Sleeping for 30 seconds...`);
+            if (isPlayerReserved(ns)) { // Another script is making use of the player - stay out of the way
+                ns.print(`INFO: Player is ${isCovenantTraining(ns) ? 'training for The Covenant (covenant-trainer.js)' : 'working for The Red Pill (finish-by-hacking.js)'}. Sleeping for 30 seconds...`);
                 await ns.sleep(30000);
                 continue;
             }

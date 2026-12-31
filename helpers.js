@@ -368,6 +368,37 @@ export function isCorporationManaged(ns) {
     catch { return false; } // No such file
 }
 
+// Remembers that daemon.js was started with --fast-finish, since scripts are restarted without arguments after installing augmentations.
+export const fastFinishFile = 'Flags/fast-finish.txt';
+// While finish-by-hacking.js is using the player to work for a faction, it keeps a recent timestamp in here, so that work-for-factions.js stays out of the way.
+export const fastFinishWorkFile = '/Temp/fast-finish-work.txt';
+// BitNodes where w0r1d_d43m0n needs a very high hack level (relative to how much the BN reduces hack levels), but Bladeburner still ranks up decently.
+const bladeburnerFinishNodes = [2, 6, 7, 9, 10, 13, 14];
+
+/** @param {NS} ns 
+ * Persist that we want to destroy the current BitNode as fast as possible.
+ * @param {string} route - "hacking", "bladeburner" or "auto" (choose based on the current BitNode)
+ * @param {number} nextBn - BitNode to enter once the current one is destroyed, or 0 to let the player choose **/
+export function enableFastFinish(ns, route = 'auto', nextBn = 0) {
+    ns.write(getFilePath(fastFinishFile), JSON.stringify({ resetId: ns.getResetInfo().lastNodeReset, route, nextBn }), "w");
+}
+
+/** @param {NS} ns 
+ * Get the fast-finish settings, or null if it wasn't enabled during the current BitNode run. (Entering any BitNode invalidates the file)
+ * @returns {{ route: "hacking"|"bladeburner", nextBn: number, bitNode: number } | null} **/
+export function getFastFinish(ns) {
+    let settings;
+    try { settings = JSON.parse(ns.read(getFilePath(fastFinishFile))); } catch { return null; } // No such file
+    const resetInfo = ns.getResetInfo();
+    if (settings.resetId !== resetInfo.lastNodeReset) return null;
+    const bitNode = resetInfo.currentNode;
+    const hasBladeburner = bitNode != 8 && !resetInfo.bitNodeOptions?.disableBladeburner &&
+        [6, 7].some(n => bitNode == n || resetInfo.ownedSF.has(n));
+    const route = !hasBladeburner || settings.route == 'hacking' ? 'hacking' :
+        settings.route == 'bladeburner' || bladeburnerFinishNodes.includes(bitNode) ? 'bladeburner' : 'hacking';
+    return { route, nextBn: settings.nextBn, bitNode };
+}
+
 /** @param {NS} ns 
  * Return bitnode multiplers, or null if they cannot be accessed. **/
 export async function tryGetBitNodeMultipliers(ns) {

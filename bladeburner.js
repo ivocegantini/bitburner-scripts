@@ -1,4 +1,4 @@
-import { log, disableLogs, getNsDataThroughFile, runCommand, getActiveSourceFiles, formatNumberShort, formatDuration } from './helpers.js'
+import { log, disableLogs, getNsDataThroughFile, runCommand, getActiveSourceFiles, formatNumberShort, formatDuration, getFastFinish } from './helpers.js'
 
 const cityNames = ["Sector-12", "Aevum", "Volhaven", "Chongqing", "New Tokyo", "Ishima"];
 const antiChaosOperation = "Stealth Retirement Operation"; // Note: Faster and more effective than Diplomacy at reducing city chaos
@@ -65,8 +65,8 @@ export async function main(ns) {
     ownedSourceFiles = await getActiveSourceFiles(ns);
     //if (!(6 in ownedSourceFiles) && currentBitNode != 7) // NOTE: Despite the SF6 description, it seems you don't need SF6
     //    return log(ns, "ERROR: You have no yet unlocked bladeburner outside of BNs 6 & 7 (need SF6)", true, 'error');
-    if (!(7 in ownedSourceFiles))
-        return log(ns, "ERROR: You have no yet unlocked the bladeburner API (need SF7)", true, 'error');
+    if (!(6 in ownedSourceFiles || 7 in ownedSourceFiles))
+        return log(ns, "ERROR: You have no yet unlocked the bladeburner API (need SF6 or SF7)", true, 'error');
     if (currentBitNode == 8)
         return log(ns, "ERROR: Bladeburner is completely disabled in Bitnode 8 :`(\nHappy stonking", true, 'error');
     // Ensure we've joined bladeburners before proceeding further
@@ -287,6 +287,9 @@ async function mainLoop(ns) {
         // SPECIAL CASE: If we can complete the last bladeburner operation, leave it to the user (they may not be ready to leave the BN).
         if (remainingBlackOpsNames.length == 1 && minChance(nextBlackOp) > options['success-threshold']) {
             if (!lastBlackOpReady) log(ns, "SUCCESS: Bladeburner is ready to undertake the last BlackOp when you are!", true, 'success')
+            if (!lastBlackOpReady && getFastFinish(ns)?.route == 'bladeburner')
+                ns.alert(`PASSO MANUAL (fast-finish): a última BlackOp ("${nextBlackOp}") está pronta. ` +
+                    `Inicie-a na página do Bladeburner. Completá-la destrói este BitNode.`);
             lastBlackOpReady = true;
             candidateActions = candidateActions.filter(a => a != nextBlackOp);
         }
@@ -434,6 +437,9 @@ async function canDoBladeburnerWork(ns) {
  * Ensure we're in the Bladeburner division */
 async function beingInBladeburner(ns) {
     // Ensure we're in the Bladeburner division. If not, wait until we've joined it.
+    if (!player.inBladeburner && getFastFinish(ns)?.route == 'bladeburner' && ['strength', 'defense', 'dexterity', 'agility'].some(s => player[s] < 100))
+        ns.alert("PASSO MANUAL (fast-finish): treine força, defesa, destreza e agilidade até 100 em uma academia " +
+            "(ex.: Powerhouse Gym, em Sector-12). O bladeburner.js entra na divisão Bladeburner assim que isso for atingido.");
     while (!player.inBladeburner) {
         try {
             if (player.strength < 100 || player.defense < 100 || player.dexterity < 100 || player.agility < 100)

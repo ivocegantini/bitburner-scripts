@@ -31,6 +31,15 @@ Near the top of the initializer for `daemon.js`, there are a list of external sc
 - To change these options, start `corporation.js` yourself before `daemon.js`.
 - It keeps running across augmentation installs (even without the flag), until you leave the BitNode. To stop, kill `corporation.js` and run `rm Flags/corporation-steps.txt`.
 
+## Fast Finish
+
+`run daemon.js --fast-finish` takes the fastest route to destroy the current BitNode. It stays active across augmentation installs (even without the flag), until you leave the BitNode. To stop, run `rm Flags/fast-finish.txt` and restart `daemon.js`.
+- The route depends on the BitNode. Bladeburner is used in BN 2, 6, 7, 9, 10, 13 and 14 if you have access to it (BN6, BN7, SF6 or SF7), and hacking everywhere else. Use `--finish-route hacking` or `--finish-route bladeburner` to choose it yourself.
+- The hacking route is managed by `finish-by-hacking.js`, which can also be run on its own. It gets The Red Pill (from Daedalus, from your gang in BN2, or from the darknet labyrinths in BN15), then hacks `w0r1d_d43m0n`. Once The Red Pill is installed, `daemon.js` switches to grinding hack XP.
+- An alert is shown for each step that you must do by hand, such as buying and installing augmentations. After installing them, run `daemon.js` again. Without SF4, joining factions, earning reputation and buying The Red Pill are manual too.
+- The labyrinths in BN15 are not solved for you, and the last BlackOp of the Bladeburner route must be started by you.
+- When everything is ready, you are asked to run `finish-by-hacking.js --destroy`. To skip that and go straight to another BitNode, use e.g. `--finish-next-bn 5` (hacking route only, requires SF4).
+
 ## Aliases
 
 You may find it useful to set up one or more aliases with the default options you like rather than editing the file itself. (Pro-tip, aliases support tab-auto-completion). I personally use the following aliases:

@@ -117,7 +117,8 @@ async function initialize(ns) {
             const ownedAugmentations = await getNsDataThroughFile(ns, `ns.singularity.getOwnedAugmentations(true)`, '/Temp/player-augs-purchased.txt');
             const dictAugRepReqs = await getNsDataThroughFile(ns, dictCommand(augmentationNames, 'ns.singularity.getAugmentationRepReq(o)'), '/Temp/aug-repreqs.txt');
             // Due to a bug, gangs appear to provide "The Red Pill" even when it's unavailable (outside of BN2), so ignore this one.
-            requiredRep = augmentationNames.filter(aug => !ownedAugmentations.includes(aug) && aug != "The Red Pill").reduce((max, aug) => Math.max(max, dictAugRepReqs[aug]), -1);
+            const canBuyRedPill = ns.getResetInfo().currentNode == 2;
+            requiredRep = augmentationNames.filter(aug => !ownedAugmentations.includes(aug) && (canBuyRedPill || aug != "The Red Pill")).reduce((max, aug) => Math.max(max, dictAugRepReqs[aug]), -1);
             log(ns, `Highest augmentation reputation cost is ${formatNumberShort(requiredRep)}`);
         } catch {
             log(ns, `WARNING: Failed to get augmentation info despite having SF4.${sf4Level}. This may be due to you having insufficient RAM to launch the temporary scripts. ` +

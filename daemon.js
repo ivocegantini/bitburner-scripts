@@ -5,7 +5,7 @@ import {
     tryGetBitNodeMultipliers_Custom, getActiveSourceFiles_Custom,
     getFnRunViaNsExec, getFnIsAliveViaNsPs, autoRetry,
     enableBn1Challenge, isBn1ChallengeActive, bn1ChallengeFile, bn1ChallengeMaxRam, bn1ChallengeMaxCores,
-    isCorporationManaged
+    isCorporationManaged, enableFastFinish, getFastFinish, fastFinishFile
 } from './helpers.js'
 
 // the purpose of the daemon is: it's our global starting point.
@@ -85,6 +85,7 @@ let hasFormulas = true;
 let currentTerminalServer; // Periodically updated when intelligence farming, the current connected terminal server.
 let dictSourceFiles; // Available source files
 let bitnodeMults = null; // bitnode multipliers that can be automatically determined after SF-5
+let fastFinish = null; // Settings of --fast-finish, or null if it isn't active in this BitNode
 
 // Property to avoid log churn if our status hasn't changed since the last loop
 let lastUpdate = "";
@@ -160,6 +161,39 @@ async function setupBn1Challenge(ns, requested) {
             `Do not upgrade it manually! (To give up on the challenge, run: rm ${getFilePath(bn1ChallengeFile)})`, true, 'info');
 }
 
+/** @param {NS} ns 
+ * Enables fast-finish mode if requested. Also picks up on it being enabled by a prior launch in the same BitNode. **/
+function setupFastFinish(ns) {
+    const route = options['finish-route'], nextBn = options['finish-next-bn'];
+    fastFinish = null;
+    if (options['fast-finish']) {
+        if (!['auto', 'hacking', 'bladeburner'].includes(route))
+            log(`ERROR: --fast-finish ignored: --finish-route must be one of auto, hacking, bladeburner (got "${route}").`, true, 'error');
+        else if (!Number.isInteger(nextBn) || nextBn < 0 || nextBn > 15)
+            log(`ERROR: --fast-finish ignored: --finish-next-bn must be a BitNode number (got ${nextBn}).`, true, 'error');
+        else enableFastFinish(ns, route, nextBn);
+    }
+    fastFinish = getFastFinish(ns);
+    if (!fastFinish) return;
+    log(`--fast-finish - Destroying BN${fastFinish.bitNode} as fast as possible, using the ${fastFinish.route} route. ` +
+        `(To disable, run: rm ${getFilePath(fastFinishFile)})`, true, 'info');
+    if (options['fast-finish'] && route == 'bladeburner' && fastFinish.route != route)
+        log(`WARNING: --finish-route bladeburner is not possible, because Bladeburner is not available in this BitNode.`, true, 'warning');
+}
+
+/** @param {NS} ns 
+ * Once The Red Pill is installed, all that's left to do is to reach the hack level of w0r1d_d43m0n. The first half of the levels need next
+ * to no XP compared to the rest, so keep making money (for more augmentations) until then, and only grind XP afterwards. **/
+async function updateFastFinishXpMode(ns) {
+    if (xpOnly || fastFinish?.route != 'hacking' || !ns.getResetInfo().ownedAugs.has("The Red Pill")) return;
+    let requiredHack;
+    try { requiredHack = await getNsDataThroughFile(ns, `ns.getServerRequiredHackingLevel("w0r1d_d43m0n")`, '/Temp/world-daemon-hack-level.txt'); }
+    catch { return; } // Insufficient RAM? We will try again later
+    if (playerHackSkill() < requiredHack / 2) return;
+    log(`--fast-finish - The Red Pill is installed. Switching to XP grinding until hack level ${requiredHack}.`, true, 'info');
+    xpOnly = true;
+}
+
 let options;
 const argsSchema = [
     ['h', false], // Do nothing but hack, no prepping (drains servers to 0 money, if you want to do that for some reason)
@@ -198,10 +232,14 @@ const argsSchema = [
     ['covenant-min-sleeves', 3], // Number of sleeves required before --train-for-covenant starts training the player
     ['challenge-bn1', false], // (BN1 only) Challenge "Destroy BN1 with at most 128GB and 1 core": never upgrade home beyond these limits. Stays active until the end of the BN, even across resets.
     ['corporation', false], // Create and manage a corporation (requires BN3 or SF3). Once started, keeps going until the end of the BN, even across resets.
+    ['fast-finish', false], // Take the fastest route to destroy the current BitNode, alerting about anything that must be done manually. Stays active until the end of the BN, even across resets.
+    ['finish-route', 'auto'], // Route used by --fast-finish: "hacking", "bladeburner", or "auto" to choose based on the current BitNode
+    ['finish-next-bn', 0], // If set, --fast-finish will destroy the BitNode without asking, and enter this one next (requires SF4). By default, you are alerted when it's ready.
 ];
 
 export function autocomplete(data, args) {
     data.flags(argsSchema);
+    if (args[args.length - 2] == "--finish-route") return ['auto', 'hacking', 'bladeburner'];
     return [];
 }
 
@@ -278,6 +316,7 @@ export async function main(ns) {
     maxBatches = options['max-batches'];
     homeReservedRam = options['reserved-ram']
     await setupBn1Challenge(ns, options['challenge-bn1']);
+    setupFastFinish(ns);
 
     // These scripts are started once and expected to run forever (or terminate themselves when no longer needed)
     const openTailWindows = !options['no-tail-windows'];
@@ -289,10 +328,19 @@ export async function main(ns) {
         { name: "sleeve.js", tail: openTailWindows, shouldRun: () => 10 in dictSourceFiles }, // Script to create manage our sleeves for us
         { name: "gangs.js", tail: openTailWindows, shouldRun: () => 2 in dictSourceFiles }, // Script to create manage our gang for us
         {
-            name: "work-for-factions.js", args: ['--fast-crimes-only', '--no-coding-contracts'],  // Singularity script to manage how we use our "focus" work.
-            shouldRun: () => 4 in dictSourceFiles && (ns.getServerMaxRam("home") >= 128 / (2 ** dictSourceFiles[4])) // Higher SF4 levels result in lower RAM requirements
+            name: "work-for-factions.js", args: ['--fast-crimes-only', '--no-coding-contracts',
+                // The gang faction sells The Red Pill in BN2 (where gangs need no karma), so get a gang right away
+                ...(fastFinish?.route == 'hacking' && fastFinish.bitNode == 2 ? ['--karma-threshold-for-gang-invites', 0] : [])],  // Singularity script to manage how we use our "focus" work.
+            shouldRun: () => 4 in dictSourceFiles && (ns.getServerMaxRam("home") >= 128 / (2 ** dictSourceFiles[4])) && // Higher SF4 levels result in lower RAM requirements
+                // Player work prevents bladeburner actions without this aug
+                (fastFinish?.route != 'bladeburner' || ns.getResetInfo().ownedAugs.has("The Blade's Simulacrum"))
         },
-        { name: "bladeburner.js", tail: openTailWindows, shouldRun: () => 7 in dictSourceFiles && (ns.getResetInfo?.()?.currentNode ?? playerStats.bitNodeN) != 8 }, // Script to create manage bladeburner for us
+        {
+            name: "bladeburner.js", tail: openTailWindows,
+            args: fastFinish?.route == 'bladeburner' && !(4 in dictSourceFiles) ? ['--ignore-busy-status'] : [], // Can't check whether we're busy without SF4
+            shouldRun: () => (7 in dictSourceFiles || fastFinish?.route == 'bladeburner') && (ns.getResetInfo?.()?.currentNode ?? playerStats.bitNodeN) != 8
+        }, // Script to create manage bladeburner for us
+        { name: "finish-by-hacking.js", tail: openTailWindows, shouldRun: () => fastFinish?.route == 'hacking' }, // Guides us through destroying the BitNode
         { name: "corporation.js", tail: openTailWindows, shouldRun: () => 3 in dictSourceFiles && (options.corporation || isCorporationManaged(ns)) }, // Script to create and manage a corporation for us
         // Note: darknet.js is managed by darknet-launcher.js (periodic script) which copies it to darkweb and runs it there
     ];
@@ -330,7 +378,7 @@ export async function main(ns) {
         // Backdoor a few darknet servers (limited, since too many backdoors make the darknet unstable)
         { interval: 34000, name: "/Tasks/darknet-backdoor.js", requiredServer: "home", shouldRun: () => 4 in dictSourceFiles && ns.serverExists("darkweb") && doesFileExist("/darknet.js") },
         // Train combat stats for The Covenant once all sleeves are bought and fully trained
-        { interval: 34000, name: "/Tasks/covenant-trainer.js", requiredServer: "home", shouldRun: () => options['train-for-covenant'] && 4 in dictSourceFiles && 10 in dictSourceFiles, args: () => ['--min-sleeves', options['covenant-min-sleeves']] },
+        { interval: 34000, name: "/Tasks/covenant-trainer.js", requiredServer: "home", shouldRun: () => options['train-for-covenant'] && !fastFinish && 4 in dictSourceFiles && 10 in dictSourceFiles, args: () => ['--min-sleeves', options['covenant-min-sleeves']] },
     ];
     periodicScripts.forEach(tool => tool.name = getFilePath(tool.name));
     hackTools = [
@@ -572,6 +620,7 @@ async function doTargetingLoop(ns) {
             }
 
             if (loops % 60 == 0) { // For more expensive updates, only do these every so often
+                await updateFastFinishXpMode(ns);
                 // If we have not yet launched all helpers (e.g. awaiting more home ram, or TIX API to be purchased) see if any are now ready to be run
                 if (!allHelpersRunning) allHelpersRunning = await runStartupScripts(ns);
                 // Note: darknet.js is managed exclusively by darknet-launcher.js to avoid conflicts
