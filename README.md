@@ -42,8 +42,9 @@ Near the top of the initializer for `daemon.js`, there are a list of external sc
 
 ## IPvGO
 
-`run go.js` plays IPvGO by itself, one game after another. It needs about 10 GB of free RAM, and is not started by `daemon.js`.
-- Use `run go.js --suggest` to play by yourself instead. The best moves are highlighted on the board (1 = best) whenever it's your turn.
+`run go.js` plays IPvGO by itself, one game after another. It needs about 11 GB of free RAM. `daemon.js` starts it automatically once home has at least 64 GB.
+- Use `run go.js --suggest` to play by yourself instead. The best moves are highlighted on the board (1 = best) whenever it's your turn. If `go.js` is already running, kill it first. If you start this before `daemon.js`, the daemon leaves it alone.
+- With Source-File 14.2 (or 14.1 while in BN14), it also cheats by playing two moves at once when the odds are worth the risk. This needs another 10 GB of RAM. Use `--no-cheat` to disable it.
 - By default, it plays the faction currently giving you the smallest bonus. Use e.g. `--opponent Daedalus --opponent Illuminati` to only play against some of them. Once you have The Red Pill, you can also use `--opponent w0r1d_d43m0n`.
 - The default `--size` is 9. Smaller boards are quicker, but are a lot harder against Illuminati, who starts with a few routers.
 - If it loses too often, increase `--think-time` (1000 milliseconds per move by default).

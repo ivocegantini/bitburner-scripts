@@ -342,6 +342,7 @@ export async function main(ns) {
         }, // Script to create manage bladeburner for us
         { name: "finish-by-hacking.js", tail: openTailWindows, shouldRun: () => fastFinish?.route == 'hacking' }, // Guides us through destroying the BitNode
         { name: "corporation.js", tail: openTailWindows, shouldRun: () => 3 in dictSourceFiles && (options.corporation || isCorporationManaged(ns)) }, // Script to create and manage a corporation for us
+        { name: "go.js", args: ['--gentle', '--no-tail'], tail: openTailWindows, shouldRun: () => ns.getServerMaxRam("home") >= 64 /* Don't waste precious RAM */ }, // Plays IPvGO for its stat bonuses
         // Note: darknet.js is managed by darknet-launcher.js (periodic script) which copies it to darkweb and runs it there
     ];
     asynchronousHelpers.forEach(helper => helper.name = getFilePath(helper.name));

@@ -5,7 +5,9 @@ import { disableLogs, log, formatDuration } from './helpers.js'
  *
  * Moves are chosen with a Monte Carlo tree search (UCT + RAVE): thousands of games are simulated from the current board, and the
  * move which led to the most wins is played. The rules (captures, suicide, repeated boards, area scoring) are all implemented here,
- * because the ns.go.analysis functions cost a lot of RAM. As a result this script only needs about 10 GB.
+ * because the ns.go.analysis functions cost a lot of RAM. As a result this script only needs about 11 GB.
+ *
+ * With Source-File 14.2, this can also cheat by playing two moves at once (needs another 10 GB, which are only allocated in that case).
  */
 const worldDaemon = "????????????";
 const worldDaemonAlias = "w0r1d_d43m0n"; // Friendlier way to type the above
@@ -18,6 +20,8 @@ const argsSchema = [
     ['size', 9], // Board size: 5, 7, 9 or 13. Illuminati starts with a few routers, which are much harder to overcome on 5 and 7
     ['games', 0], // Stop after this many games. 0 to play forever
     ['think-time', 1000], // Max time to think about each move (milliseconds). More time means stronger moves
+    ['no-cheat', false], // Don't cheat, even if we have access to it (Source-File 14.2)
+    ['gentle', false], // Only use half of the think time, so that the game and other scripts are less affected. (Used by daemon.js)
     ['no-tail', false], // Don't open the log window
 ];
 
@@ -51,14 +55,18 @@ export async function main(ns) {
  * @param {NS} ns **/
 async function playGames(ns, options, opponents) {
     let played = 0, wins = 0, inGame = false, startTime = Date.now();
+    const mayCheat = !options['no-cheat'] && hasCheatAccess(ns);
+    let cheatsReady = mayCheat && prepareCheats(ns);
+    if (mayCheat) log(ns, cheatsReady ? `INFO: Source-File 14.2 detectado: cheats ativados.` :
+        `WARNING: Sem RAM livre para usar cheats (mais ${cheatRam} GB). Tentarei novamente a cada partida.`);
     while (true) {
         const state = ns.go.getGameState();
         const opponent = ns.go.getOpponent();
         if (state.currentPlayer == "None" && inGame) { // The game we were playing is over
             inGame = false;
-            const won = state.blackScore >= state.whiteScore;
-            played++, wins += won ? 1 : 0;
             const stats = ns.go.analysis.getStats()[opponent];
+            const won = stats?.winStreak > 0; // Don't rely on the score, because we lose if we're caught cheating
+            played++, wins += won ? 1 : 0;
             log(ns, `${won ? 'SUCCESS: Vitória' : 'WARNING: Derrota'} contra ${opponent}: ${state.blackScore} x ${state.whiteScore} ` +
                 `em ${formatDuration(Date.now() - startTime)}. Sequência: ${stats?.winStreak ?? 0}. ` +
                 `Bônus: +${(stats?.bonusPercent ?? 0).toFixed(2)}% ${stats?.bonusDescription ?? ''}. Sessão: ${wins}/${played} vitórias.`);
@@ -67,6 +75,7 @@ async function playGames(ns, options, opponents) {
         // Finish any game which was already in progress, because abandoning it would count as a loss.
         const underway = state.currentPlayer != "None" && opponent != "No AI" && (inGame || ns.go.getMoveHistory().length > 0);
         if (!underway) {
+            if (mayCheat && !cheatsReady && (cheatsReady = prepareCheats(ns))) log(ns, `INFO: Cheats ativados.`);
             const next = chooseOpponent(ns, opponents);
             ns.go.resetBoardState(next, options.size);
             log(ns, `INFO: Nova partida contra ${next}.`);
@@ -79,10 +88,17 @@ async function playGames(ns, options, opponents) {
             continue;
         }
         const board = ns.go.getBoardState();
-        const { moves } = await think(ns, board, state, options['think-time']);
+        const best = (await think(ns, board, state, options))[0];
+        const cheat = cheatsReady ? await considerCheating(ns, board, state, options, best) : null;
         // In case somebody touched the board while we were thinking
         if (ns.go.getCurrentPlayer() != "Black" || ns.go.getBoardState().join() != board.join()) continue;
-        const best = moves[0];
+        if (cheat) {
+            const [first, second] = cheat.moves;
+            ns.print(`Cheat: ${pointName(first)} + ${pointName(second)} (chance de sucesso: ${(100 * cheat.chance).toFixed(0)}%)`);
+            await getCheats(ns)[cheatMove](first.x, first.y, second.x, second.y);
+            await ns.sleep(0);
+            continue;
+        }
         ns.print(`${best.pass ? 'Passar' : pointName(best)} (chance de vitória: ${formatChance(best)})`);
         // Both of these wait for the opponent's response
         if (best.pass) await ns.go.passTurn();
@@ -104,7 +120,7 @@ async function suggestMoves(ns, options) {
             await ns.sleep(200);
             continue;
         }
-        const { moves } = await think(ns, board, state, options['think-time']);
+        const moves = await think(ns, board, state, options);
         if (ns.go.getCurrentPlayer() != "Black" || ns.go.getBoardState().join() != board.join()) continue;
         lastPosition = position;
         ns.go.analysis.clearAllPointHighlights();
@@ -130,17 +146,72 @@ function chooseOpponent(ns, opponents) {
     return (opponents.length > 0 ? opponents : factions).reduce((min, o) => bonus(o) < bonus(min) ? o : min);
 }
 
-/** Search for the best moves without freezing the game
+/** Search for the best moves from the current board
  * @param {NS} ns **/
-async function think(ns, board, state, thinkTime) {
+async function think(ns, board, state, options) {
     const history = ns.go.getMoveHistory();
-    const search = new GoSearch(board, history, state.komi, history.length > 0 && state.previousMove == null);
+    const opponentPassed = history.length > 0 && state.previousMove == null;
+    return await runSearch(ns, new GoSearch(board, history, state.komi, opponentPassed), options, options['think-time']);
+}
+
+/** Run a search without freezing the game. Returns the moves from best to worst
+ * @param {NS} ns
+ * @param {GoSearch} search **/
+async function runSearch(ns, search, options, thinkTime) {
     const deadline = Date.now() + thinkTime;
     while (Date.now() < deadline && !search.isDecided()) {
-        search.searchFor(Math.min(20, deadline - Date.now()));
-        await ns.sleep(1);
+        search.searchFor(Math.min(options.gentle ? 10 : 20, deadline - Date.now()));
+        await ns.sleep(options.gentle ? 10 : 1);
     }
-    return { moves: search.getBestMoves() };
+    return search.getBestMoves();
+}
+
+// --- CHEATS ---
+
+// These functions are not referred to by name, or else everyone would have to pay for their RAM, even without access to them.
+const cheatMove = "playTwoMoves", cheatChance = "getCheatSuccessChance", cheatCount = "getCheatCount";
+const cheatRam = 8 + 1 + 1; // GB needed for each of the above
+const ejectionChance = 0.1; // If a cheat fails, and it's not the first one attempted this game
+const minCheatGain = 0.01; // Don't take risks for less than this
+/** @param {NS} ns **/
+const getCheats = ns => ns.go["cheat"];
+
+/** The cheat API requires SF14.2. While in BN14, SF14.1 is enough.
+ * @param {NS} ns **/
+function hasCheatAccess(ns) {
+    const { currentNode, ownedSF } = ns.getResetInfo();
+    const level = ownedSF.get(14) ?? 0;
+    return level >= 2 || level == 1 && currentNode == 14;
+}
+
+/** Allocate the RAM needed to cheat. Returns false if there isn't enough
+ * @param {NS} ns **/
+function prepareCheats(ns) {
+    const required = ns.ramOverride() + cheatRam;
+    return ns.ramOverride(required) >= required - 0.01;
+}
+
+/** Decide whether to play two moves at once instead of the best regular move. If a cheat fails, our turn is skipped (or worse).
+ * @param {NS} ns
+ * @returns {Promise<{moves: {x: number, y: number}[], chance: number}|null>} **/
+async function considerCheating(ns, board, state, options, best) {
+    if (best.pass) return null; // There's nothing left to play
+    const chance = getCheats(ns)[cheatChance]();
+    const ejection = getCheats(ns)[cheatCount]() > 0 ? ejectionChance : 0;
+    const expectedValue = (success, skipped) => chance * success + (1 - chance) * (1 - ejection) * skipped;
+    // Skip the analysis if this wouldn't be worth it even in the best case: winning if it works, and losing nothing if it doesn't
+    if (expectedValue(1, best.value) < best.value + minCheatGain) return null;
+    const history = ns.go.getMoveHistory(), thinkTime = options['think-time'] / 2;
+    // Find the best follow-up to our best move
+    const nextBoard = playMove(board, best);
+    const followUps = await runSearch(ns, new GoSearch(nextBoard, history, state.komi, false), options, thinkTime);
+    const second = followUps[0];
+    if (second.pass || board[second.x][second.y] != '.') return null; // Must be open already, so not one that we just captured
+    if (expectedValue(second.value, best.value) < best.value + minCheatGain) return null;
+    // Find out how bad it would be to skip our turn. This counts as passing, so the game ends if the opponent passes next.
+    const replies = await runSearch(ns, new GoSearch(board, history, state.komi, true, WHITE), options, thinkTime);
+    if (expectedValue(second.value, 1 - replies[0].value) < best.value + minCheatGain) return null;
+    return { moves: [best, second], chance };
 }
 
 const formatChance = move => `${(100 * move.winRate).toFixed(0)}%`;
@@ -382,16 +453,25 @@ class GoBoard {
 // Random numbers used to give each board an (almost certainly) unique hash, by combining those of each router on the board
 const zobrist = [0, 1, 2].map(() => Int32Array.from({ length: 21 * 21 }, () => Math.random() * 2 ** 32));
 
-/** Finds the best move for black */
+/** Returns the board after black makes the specified move */
+function playMove(columns, { x, y }) {
+    const board = GoBoard.fromStrings(columns);
+    board.play(board.position(x, y), BLACK);
+    return columns.map((column, i) => [...column].map((_, j) => ".XO#"[board.color[board.position(i, j)]]).join(''));
+}
+
+/** Finds the best move (for black by default) */
 export class GoSearch {
     /** @param {string[]} columns The board, as returned by ns.go.getBoardState()
      * @param {string[][]} history Prior boards, which may not be repeated
      * @param {number} komi White's bonus points
-     * @param {boolean} opponentPassed If so, the game ends if we pass as well */
-    constructor(columns, history, komi, opponentPassed) {
+     * @param {boolean} opponentPassed If so, the game ends if we pass as well
+     * @param {number} color Whose turn it is */
+    constructor(columns, history, komi, opponentPassed, color = BLACK) {
         this.root = GoBoard.fromStrings(columns);
         this.board = new GoBoard(columns.length);
         this.komi = komi;
+        this.color = color;
         this.opponentPassed = opponentPassed;
         this.nodes = this.root.emptyCount;
         for (const c of this.root.color) if (c == BLACK || c == WHITE) this.nodes++;
@@ -399,7 +479,7 @@ export class GoSearch {
         this.lastMove = this.findLastMove(columns, history[0]);
         this.firstPlayed = new Uint8Array(this.root.length); // Which color was first to play at each position in the current simulation
         this.simulations = 0;
-        this.tree = this.createNode(this.root, BLACK, this.lastMove, opponentPassed);
+        this.tree = this.createNode(this.root, color, this.lastMove, opponentPassed);
     }
 
     findLastMove(columns, previous) {
@@ -418,8 +498,8 @@ export class GoSearch {
     /** Whether there's no point in thinking any longer */
     isDecided() {
         const { moves, visits } = this.tree;
-        if (moves.length == 1) return true;
         if (this.simulations < 1000) return false;
+        if (moves.length == 1) return true;
         return Math.max(...visits) > 0.95 * this.simulations;
     }
 
@@ -494,7 +574,7 @@ export class GoSearch {
         board.copyFrom(this.root);
         firstPlayed.fill(0);
         const path = [], boards = [];
-        let node = this.tree, color = BLACK, lastMove = this.lastMove, passes = this.opponentPassed ? 1 : 0, score = null;
+        let node = this.tree, color = this.color, lastMove = this.lastMove, passes = this.opponentPassed ? 1 : 0, score = null;
         while (true) {
             const i = this.selectMove(node);
             if (i < 0) break; // All moves turned out to be illegal. Rare enough that we don't care what happens next.
@@ -526,7 +606,7 @@ export class GoSearch {
         const margin = score - this.komi, won = margin >= 0 ? 1 : 0;
         // Winning is what matters most, but a higher score increases our bonus (and tells us which move is best if we always win or lose)
         const value = (1 - scoreWeight) * won + scoreWeight * (0.5 + 0.5 * margin / (this.nodes + this.komi));
-        for (let k = 0, player = BLACK; k < path.length; k += 2, player = 3 - player) {
+        for (let k = 0, player = this.color; k < path.length; k += 2, player = 3 - player) {
             const n = path[k], i = path[k + 1], v = player == BLACK ? value : 1 - value;
             n.total++;
             n.visits[i]++;
